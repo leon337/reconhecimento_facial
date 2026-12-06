@@ -23,6 +23,8 @@ ERROR_MESSAGES = {
     "liveness_failed": "Não foi possível confirmar uma captura ao vivo. Mantenha o rosto centralizado por alguns segundos.",
     "insufficient_quality_frames": "Não houve leituras faciais nítidas suficientes. Melhore a iluminação e mantenha o rosto estável.",
     "inconsistent_face": "As leituras não representam um único rosto consistente. Reinicie a captura.",
+    "too_dark": "Ambiente muito escuro. Procure um local mais iluminado.",
+    "too_bright": "Luz muito forte ou contraluz. Evite luz direta atrás do rosto.",
     "poor_lighting": "Iluminação inadequada. Posicione-se em um local mais claro.",
     "blurry_frame": "Imagem desfocada. Mantenha o rosto parado e tente novamente.",
     "face_too_small": "Aproxime o rosto da câmera.",
@@ -40,6 +42,38 @@ ERROR_MESSAGES = {
     "challenge_purpose_mismatch": "Desafio incompatível com esta operação.",
     "challenge_subject_mismatch": "Desafio incompatível com este usuário.",
 }
+
+VOICE_GUIDANCE = {
+    "no_face": ("Não encontrei seu rosto. Olhe de frente para a câmera e centralize no guia.", "reposition"),
+    "multiple_faces": ("Tem mais de uma pessoa na câmera. Fique apenas você na frente do equipamento.", "reposition"),
+    "too_dark": ("Está muito escuro. Dê um passo para um local mais claro e tente de novo.", "improve_light"),
+    "too_bright": ("A luz atrás de você está muito forte. Vire um pouco de lado ou vá para a sombra.", "improve_light"),
+    "poor_lighting": ("A iluminação não ajudou. Procure um ponto com luz de frente para o rosto.", "improve_light"),
+    "blurry_frame": ("A imagem saiu tremida. Segure o rosto parado por dois segundos e tente de novo.", "hold_still"),
+    "face_too_small": ("Você está um pouco longe. Chegue mais perto até o rosto preencher o guia.", "move_closer"),
+    "liveness_failed": ("Não confirmei presença ao vivo. Olhe de frente para a câmera e mexa levemente a cabeça.", "hold_still"),
+    "inconsistent_face": ("Houve movimento demais na captura. Fique parado olhando para a câmera e tente de novo.", "hold_still"),
+    "insufficient_quality_frames": ("A leitura não ficou nítida. Melhore a luz, tire óculos escuros ou boné e tente novamente.", "improve_light"),
+    "unknown_face": ("Não reconheci seu rosto. Tire óculos escuros ou boné e tente outra vez; se continuar, avise o encarregado.", "contact_admin"),
+    "ambiguous_face": ("Encontrei mais de um cadastro parecido. Procure o administrador para revisar sua biometria.", "contact_admin"),
+    "no_registered_faces": ("Ainda não há biometria cadastrada nesta estação. Procure o RH ou encarregado.", "contact_admin"),
+    "duplicate_punch": ("Seu ponto já foi registrado agora há pouco. Aguarde alguns segundos antes de bater de novo.", "wait"),
+    "challenge_expired": ("O tempo da verificação acabou. Vamos tentar novamente.", "retry"),
+}
+
+
+def _guidance_for(code: str | None, retry_after_seconds: int | None = None) -> dict:
+    voice_prompt, recovery_action = VOICE_GUIDANCE.get(
+        code or "",
+        ("Não foi possível concluir agora. Centralize o rosto na câmera e tente novamente.", "retry"),
+    )
+    if code == "duplicate_punch" and retry_after_seconds:
+        voice_prompt = f"Seu ponto já foi registrado. Aguarde {retry_after_seconds} segundos antes de bater novamente."
+    return {
+        "voice_prompt": voice_prompt,
+        "recovery_action": recovery_action,
+        "escalate_live_after": 2,
+    }
 
 
 def _optional_positive_int(field_name):
@@ -94,6 +128,7 @@ def _finish_punch(result, punch_type, started, liveness_payload=None):
             status="error",
             code=result.reason,
             message=ERROR_MESSAGES.get(result.reason, "Rosto não reconhecido."),
+            guidance=_guidance_for(result.reason),
             processing_ms=int((time.monotonic() - started) * 1000),
         ), 422
 
@@ -109,6 +144,7 @@ def _finish_punch(result, punch_type, started, liveness_payload=None):
             code="duplicate_punch",
             message="Aguarde antes de registrar um novo ponto.",
             retry_after_seconds=duplicate.retry_after_seconds,
+            guidance=_guidance_for("duplicate_punch", duplicate.retry_after_seconds),
             processing_ms=int((time.monotonic() - started) * 1000),
         ), 409
 
@@ -213,6 +249,7 @@ def punch_submit():
             status="error",
             code=liveness.reason,
             message=ERROR_MESSAGES.get(liveness.reason, "Captura facial não confirmada."),
+            guidance=_guidance_for(liveness.reason),
             processing_ms=int((time.monotonic() - started) * 1000),
         ), 422
 
