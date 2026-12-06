@@ -50,12 +50,83 @@
     return out;
   };
 
+  let chimeAudioCtx = null;
+
+  const scheduleFeedbackChime = (ctx, kind) => {
+    const now = ctx.currentTime;
+    const isError = kind === "error";
+    const tones = isError
+      ? [
+          { freq: 220, start: 0, duration: 0.11, peakGain: 0.12 },
+          { freq: 165, start: 0.1, duration: 0.12, peakGain: 0.12 },
+        ]
+      : [
+          { freq: 587, start: 0, duration: 0.11, peakGain: 0.13 },
+          { freq: 880, start: 0.095, duration: 0.125, peakGain: 0.13 },
+        ];
+
+    for (const tone of tones) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      const startAt = now + tone.start;
+      const endAt = startAt + tone.duration;
+
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(tone.freq, startAt);
+
+      gain.gain.setValueAtTime(0.0001, startAt);
+      gain.gain.linearRampToValueAtTime(tone.peakGain, startAt + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, endAt);
+
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+
+      osc.onended = () => {
+        try {
+          osc.disconnect();
+          gain.disconnect();
+        } catch (_) {}
+      };
+
+      osc.start(startAt);
+      osc.stop(endAt + 0.01);
+    }
+  };
+
+  const playFeedbackChime = (kind = "success") => {
+    try {
+      const AudioContextCtor = window.AudioContext || window.webkitAudioContext;
+      if (!AudioContextCtor) return;
+      if (!chimeAudioCtx || chimeAudioCtx.state === "closed") {
+        chimeAudioCtx = new AudioContextCtor();
+      }
+      if (chimeAudioCtx.state === "running") {
+        scheduleFeedbackChime(chimeAudioCtx, kind);
+        return;
+      }
+      if (chimeAudioCtx.state === "suspended") {
+        const ctxRef = chimeAudioCtx;
+        ctxRef
+          .resume()
+          .then(() => {
+            if (ctxRef.state === "running") {
+              scheduleFeedbackChime(ctxRef, kind);
+            }
+          })
+          .catch(() => {});
+      }
+    } catch (_) {}
+  };
+
   const createPunchLiveAssistant = ({ tokenUrl, csrfToken, panel, statusEl }) => {
     let ws = null;
     let micStream = null;
     let audioCtx = null;
     let processor = null;
     let silenceTimer = null;
+    let closingTimer = null;
+    let closingScheduled = false;
+    let currentAutoCloseSeconds = 30;
     let nextPlayTime = 0;
     let active = false;
 
@@ -64,6 +135,7 @@
     };
 
     const resetSilenceTimer = (seconds) => {
+      if (closingScheduled) return;
       window.clearTimeout(silenceTimer);
       silenceTimer = window.setTimeout(() => {
         stop("Sessão de ajuda encerrada automaticamente por inatividade.");
@@ -90,8 +162,11 @@
 
     const stop = (reasonText) => {
       active = false;
+      closingScheduled = false;
       window.clearTimeout(silenceTimer);
       silenceTimer = null;
+      window.clearTimeout(closingTimer);
+      closingTimer = null;
       if (processor) {
         try { processor.disconnect(); } catch (_) {}
         processor = null;
@@ -156,6 +231,8 @@
         }
 
         const autoCloseSeconds = Number(data.auto_close_seconds || 30);
+        currentAutoCloseSeconds = autoCloseSeconds;
+        closingScheduled = false;
         try {
           micStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
         } catch (micErr) {
@@ -243,12 +320,90 @@
       }
     };
 
+    const announceResult = ({
+      ok = false,
+      employeeName = "",
+      punchType = "ENTRADA",
+      message = "",
+      errorCode = "",
+    } = {}) => {
+      if (!ws || ws.readyState !== WebSocket.OPEN) {
+        return false;
+      }
+
+      const normalizedType = String(punchType || "")
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .trim()
+        .toUpperCase();
+      const isSaida = normalizedType === "SAIDA";
+      const punchLabel = isSaida ? "Saída" : "Entrada";
+      const closingGreeting = isSaida ? "Bom descanso!" : "Bom trabalho!";
+      const safeName = String(employeeName || "").trim();
+
+      let promptText;
+      if (ok === true) {
+        promptText = safeName
+          ? `Confirme em voz alta em uma frase curta e simpática: ${punchLabel} registrada com sucesso, ${safeName}! ${closingGreeting}`
+          : `Confirme em voz alta em uma frase curta e simpática: ${punchLabel} registrada com sucesso! ${closingGreeting}`;
+      } else {
+        const details = [
+          message ? `Mensagem: "${String(message).trim()}".` : "",
+          errorCode ? `Código do erro: ${String(errorCode).trim()}.` : "",
+        ]
+          .filter(Boolean)
+          .join(" ");
+        promptText = details
+          ? `O registro de ponto falhou. ${details} Oriente o colaborador em voz alta em 1 frase curta, clara e acolhedora sobre como prosseguir e aguarde a resposta dele.`
+          : "O registro de ponto falhou. Oriente o colaborador em voz alta em 1 frase curta, clara e acolhedora para tentar novamente e aguarde a resposta dele.";
+      }
+
+      try {
+        ws.send(
+          JSON.stringify({
+            clientContent: {
+              turns: [
+                {
+                  role: "user",
+                  parts: [{ text: promptText }],
+                },
+              ],
+              turnComplete: true,
+            },
+          }),
+        );
+      } catch (_) {
+        return false;
+      }
+
+      if (ok === true) {
+        closingScheduled = true;
+        window.clearTimeout(silenceTimer);
+        silenceTimer = null;
+        window.clearTimeout(closingTimer);
+        setAssistantStatus("Confirmando registro por voz...");
+        closingTimer = window.setTimeout(() => {
+          stop("Ponto registrado com sucesso. Atendimento encerrado.");
+        }, 6000);
+      } else {
+        closingScheduled = false;
+        window.clearTimeout(closingTimer);
+        closingTimer = null;
+        resetSilenceTimer(currentAutoCloseSeconds);
+      }
+
+      return true;
+    };
+
     return {
       start,
       stop,
       isActive: () => active,
+      announceResult,
+      playFeedbackChime,
     };
   };
 
+  window.PotiguarPunchAudio = { playFeedbackChime };
   window.PotiguarPunchLiveAssistant = { create: createPunchLiveAssistant };
 })();
