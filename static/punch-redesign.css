@@ -108,6 +108,22 @@ body.punch-page {
 .punch-chip[aria-pressed="false"] {
   background: #f3f5f7; border-color: #d4dce2; color: #5b6b7a;
 }
+.punch-chip-live {
+  background: #0d2337; border-color: #0d2337; color: #fff;
+}
+.punch-live-assistant {
+  border: 1px solid #1e4b6e; border-radius: 14px;
+  background: #f2f7fb; padding: 12px 14px;
+}
+.punch-live-assistant-header {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+}
+.punch-live-assistant-badge {
+  font-size: 10px; font-weight: 800; letter-spacing: .08em; color: #0d2337;
+}
+.punch-live-assistant-status {
+  margin: 8px 0 0; font-size: 13px; color: #1f3b52; font-weight: 600;
+}
 .punch-face-guide i:nth-child(1) { top: 0; left: 0; border-right: 0; border-bottom: 0; border-radius: 14px 0 0; }
 .punch-face-guide i:nth-child(2) { top: 0; right: 0; border-left: 0; border-bottom: 0; border-radius: 0 14px 0 0; }
 .punch-face-guide i:nth-child(3) { bottom: 0; left: 0; border-right: 0; border-top: 0; border-radius: 0 0 0 14px; }

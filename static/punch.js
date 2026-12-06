@@ -17,6 +17,10 @@
   const guideCaption = document.getElementById("guide-caption");
   const toggleVoiceButton = document.getElementById("toggle-voice");
   const toggleAutoCaptureButton = document.getElementById("toggle-auto-capture");
+  const helpLiveButton = document.getElementById("help-live-assistant");
+  const liveAssistantPanel = document.getElementById("live-assistant-panel");
+  const liveAssistantStatus = document.getElementById("live-assistant-status");
+  const stopLiveButton = document.getElementById("stop-live-assistant");
 
   if (
     !app ||
@@ -35,7 +39,20 @@
 
   const submitUrl = app.dataset.submitUrl;
   const challengeUrl = app.dataset.challengeUrl;
+  const assistantTokenUrl = app.dataset.assistantTokenUrl || "";
+  const assistantEnabled = app.dataset.assistantEnabled === "1";
   const csrfToken = app.dataset.csrfToken;
+  const liveAssistant =
+    assistantEnabled && assistantTokenUrl && window.PotiguarPunchLiveAssistant
+      ? window.PotiguarPunchLiveAssistant.create({
+          tokenUrl: assistantTokenUrl,
+          csrfToken,
+          panel: liveAssistantPanel,
+          statusEl: liveAssistantStatus,
+        })
+      : null;
+  let lastErrorCode = "manual_help";
+  let lastRetryAfterSeconds = null;
   let stream = null;
   let cameraStarting = false;
   let busy = false;
@@ -418,6 +435,11 @@
       const data = await parseResponse(response);
       if (response.ok) {
         consecutiveFailures = 0;
+        lastErrorCode = "manual_help";
+        lastRetryAfterSeconds = null;
+        if (liveAssistant && liveAssistant.isActive()) {
+          liveAssistant.stop("Ponto registrado com sucesso. Atendimento encerrado.");
+        }
         cooldownUntil = performance.now() + 4500;
         const seconds = Number(data.processing_ms || 0) / 1000;
         setGuideState("success", data.message);
@@ -427,6 +449,8 @@
           ? "Meta de desempenho atingida"
           : "Registro concluído; desempenho acima da meta";
       } else if (data.code === "duplicate_punch" && data.retry_after_seconds) {
+        lastErrorCode = "duplicate_punch";
+        lastRetryAfterSeconds = Number(data.retry_after_seconds);
         cooldownUntil = performance.now() + 4000;
         const voiceMsg = data.guidance?.voice_prompt || `${data.message} Aguarde ${data.retry_after_seconds} segundos.`;
         setGuideState("error", `${data.message} Aguarde ${data.retry_after_seconds}s.`);
@@ -435,15 +459,27 @@
         challengeCountdown.textContent = "Registro não duplicado";
       } else {
         consecutiveFailures += 1;
+        lastErrorCode = data.code || "liveness_failed";
+        lastRetryAfterSeconds = null;
         cooldownUntil = performance.now() + 3000;
         const voiceMsg = data.guidance?.voice_prompt || data.message || "Verificação não concluída. Tente novamente.";
         const escalateLimit = Number(data.guidance?.escalate_live_after || 2);
         const captionMsg = consecutiveFailures >= escalateLimit
-          ? `${voiceMsg} Se continuar falhando, procure o encarregado.`
+          ? `${voiceMsg} ${liveAssistant ? "Ativando atendente de voz para ajudar..." : "Se continuar falhando, procure o encarregado."}`
           : voiceMsg;
         setGuideState("error", captionMsg);
         setStatus(data.message || "Verificação não concluída.", "error");
-        speakGuide(`err_${data.code || "generic"}`, captionMsg, { force: true });
+        if (liveAssistant && consecutiveFailures >= escalateLimit && !liveAssistant.isActive()) {
+          cancelSpeech();
+          liveAssistant.start({
+            errorCode: lastErrorCode,
+            consecutiveFailures,
+            punchType: typeSelect.value,
+            retryAfterSeconds: lastRetryAfterSeconds,
+          });
+        } else {
+          speakGuide(`err_${data.code || "generic"}`, captionMsg, { force: true });
+        }
         challengeCountdown.textContent = "Tente novamente";
       }
     } catch (error) {
@@ -481,11 +517,28 @@
       syncControlChips();
     });
   }
+  if (helpLiveButton && liveAssistant) {
+    helpLiveButton.addEventListener("click", () => {
+      cancelSpeech();
+      liveAssistant.start({
+        errorCode: lastErrorCode,
+        consecutiveFailures,
+        punchType: typeSelect.value,
+        retryAfterSeconds: lastRetryAfterSeconds,
+      });
+    });
+  }
+  if (stopLiveButton && liveAssistant) {
+    stopLiveButton.addEventListener("click", () => {
+      liveAssistant.stop("");
+    });
+  }
   syncControlChips();
 
   startCameraButton.addEventListener("click", startCamera);
   startVerificationButton.addEventListener("click", verifyAndPunch);
   window.addEventListener("pagehide", () => {
+    if (liveAssistant) liveAssistant.stop("");
     stopCamera();
     window.clearInterval(elapsedTimer);
   });

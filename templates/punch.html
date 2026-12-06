@@ -25,6 +25,8 @@
     id="punch-app"
     data-submit-url="{{ url_for('punch.punch_submit') }}"
     data-challenge-url="{{ url_for('punch.punch_challenge') }}"
+    data-assistant-token-url="{{ url_for('punch.punch_assistant_session_token') }}"
+    data-assistant-enabled="{{ '1' if punch_live_assistant_enabled else '0' }}"
     data-csrf-token="{{ csrf_token() }}"
     data-camera-state="idle"
     class="punch-card"
@@ -61,6 +63,17 @@
         <button id="toggle-auto-capture" type="button" class="punch-chip" aria-pressed="true">
           <span>Captura automática: ligada</span>
         </button>
+        <button id="help-live-assistant" type="button" class="punch-chip punch-chip-live{% if not punch_live_assistant_enabled %} hidden{% endif %}">
+          <span>Preciso de ajuda (voz)</span>
+        </button>
+      </div>
+
+      <div id="live-assistant-panel" class="punch-live-assistant hidden" role="region" aria-live="polite" aria-label="Assistente de voz ao vivo">
+        <div class="punch-live-assistant-header">
+          <span class="punch-live-assistant-badge">ATENDENTE IA AO VIVO (SOMENTE ÁUDIO)</span>
+          <button id="stop-live-assistant" type="button" class="punch-chip">Encerrar ajuda</button>
+        </div>
+        <p id="live-assistant-status" class="punch-live-assistant-status">Conectando atendente de voz...</p>
       </div>
 
       <div id="challenge-panel" class="punch-challenge hidden" aria-live="polite">
@@ -114,6 +127,7 @@
     <p class="punch-privacy">Sua marcação exige câmera ao vivo e validação de presença.</p>
   </main>
 
+  <script src="{{ url_for('static', filename='punch-live-assistant.js') }}" defer></script>
   <script src="{{ url_for('static', filename='punch.js') }}" defer></script>
 </body>
 </html>

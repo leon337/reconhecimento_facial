@@ -1,0 +1,243 @@
+(() => {
+  "use strict";
+
+  const WS_BASE =
+    "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained";
+
+  const int16ToBase64 = (int16Array) => {
+    const bytes = new Uint8Array(int16Array.buffer);
+    let binary = "";
+    for (let i = 0; i < bytes.length; i += 1) {
+      binary += String.fromCharCode(bytes[i]);
+    }
+    return window.btoa(binary);
+  };
+
+  const base64ToInt16 = (base64) => {
+    const binary = window.atob(base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return new Int16Array(bytes.buffer);
+  };
+
+  const downsampleFloat32ToInt16 = (input, inputRate, targetRate) => {
+    if (inputRate <= targetRate) {
+      const out = new Int16Array(input.length);
+      for (let i = 0; i < input.length; i += 1) {
+        const s = Math.max(-1, Math.min(1, input[i]));
+        out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+      }
+      return out;
+    }
+    const ratio = inputRate / targetRate;
+    const length = Math.round(input.length / ratio);
+    const out = new Int16Array(length);
+    let offset = 0;
+    for (let i = 0; i < length; i += 1) {
+      const nextOffset = Math.min(input.length, Math.round((i + 1) * ratio));
+      let acc = 0;
+      let count = 0;
+      for (let j = offset; j < nextOffset; j += 1) {
+        acc += input[j];
+        count += 1;
+      }
+      const s = Math.max(-1, Math.min(1, count ? acc / count : 0));
+      out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+      offset = nextOffset;
+    }
+    return out;
+  };
+
+  const createPunchLiveAssistant = ({ tokenUrl, csrfToken, panel, statusEl }) => {
+    let ws = null;
+    let micStream = null;
+    let audioCtx = null;
+    let processor = null;
+    let silenceTimer = null;
+    let nextPlayTime = 0;
+    let active = false;
+
+    const setAssistantStatus = (msg) => {
+      if (statusEl) statusEl.textContent = msg;
+    };
+
+    const resetSilenceTimer = (seconds) => {
+      window.clearTimeout(silenceTimer);
+      silenceTimer = window.setTimeout(() => {
+        stop("Sessão de ajuda encerrada automaticamente por inatividade.");
+      }, Math.max(10, Number(seconds || 30)) * 1000);
+    };
+
+    const playPcm24k = (base64Pcm) => {
+      if (!audioCtx) return;
+      try {
+        const pcm16 = base64ToInt16(base64Pcm);
+        const buffer = audioCtx.createBuffer(1, pcm16.length, 24000);
+        const channel = buffer.getChannelData(0);
+        for (let i = 0; i < pcm16.length; i += 1) {
+          channel[i] = pcm16[i] / 32768;
+        }
+        const source = audioCtx.createBufferSource();
+        source.buffer = buffer;
+        source.connect(audioCtx.destination);
+        const startAt = Math.max(audioCtx.currentTime, nextPlayTime);
+        source.start(startAt);
+        nextPlayTime = startAt + buffer.duration;
+      } catch (_) {}
+    };
+
+    const stop = (reasonText) => {
+      active = false;
+      window.clearTimeout(silenceTimer);
+      silenceTimer = null;
+      if (processor) {
+        try { processor.disconnect(); } catch (_) {}
+        processor = null;
+      }
+      if (micStream) {
+        micStream.getTracks().forEach((t) => t.stop());
+        micStream = null;
+      }
+      if (ws) {
+        try { ws.close(); } catch (_) {}
+        ws = null;
+      }
+      if (audioCtx) {
+        try { audioCtx.close(); } catch (_) {}
+        audioCtx = null;
+      }
+      nextPlayTime = 0;
+      if (reasonText) {
+        setAssistantStatus(reasonText);
+      } else if (panel) {
+        panel.classList.add("hidden");
+      }
+    };
+
+    const start = async ({
+      errorCode = "manual_help",
+      consecutiveFailures = 0,
+      punchType = "ENTRADA",
+      retryAfterSeconds = null,
+    } = {}) => {
+      if (active) return;
+      if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+        if (panel) panel.classList.remove("hidden");
+        setAssistantStatus("Ajuda por voz exige HTTPS e microfone disponível.");
+        return;
+      }
+
+      active = true;
+      if (panel) panel.classList.remove("hidden");
+      setAssistantStatus("Conectando atendente de voz (somente áudio)...");
+
+      try {
+        const resp = await fetch(tokenUrl, {
+          method: "POST",
+          credentials: "same-origin",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json",
+            "X-CSRFToken": csrfToken,
+          },
+          body: JSON.stringify({
+            error_code: errorCode,
+            consecutive_failures: consecutiveFailures,
+            punch_type: punchType,
+            retry_after_seconds: retryAfterSeconds,
+          }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || !data.token) {
+          stop(data.error || "Atendente de voz indisponível agora. Continue usando a câmera normalmente.");
+          return;
+        }
+
+        const autoCloseSeconds = Number(data.auto_close_seconds || 30);
+        micStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+        const AudioContextCtor = window.AudioContext || window.webkitAudioContext;
+        audioCtx = new AudioContextCtor();
+        if (audioCtx.state === "suspended") await audioCtx.resume();
+
+        ws = new WebSocket(`${WS_BASE}?access_token=${encodeURIComponent(data.token)}`);
+        ws.onopen = () => {
+          resetSilenceTimer(autoCloseSeconds);
+          ws.send(JSON.stringify({
+            setup: {
+              model: `models/${data.model}`,
+              generationConfig: { responseModalities: ["AUDIO"] },
+              systemInstruction: {
+                parts: [{ text: data.system_instruction }],
+              },
+            },
+          }));
+          setAssistantStatus("Atendente conectada — pode falar sua dúvida.");
+
+          const source = audioCtx.createMediaStreamSource(micStream);
+          processor = audioCtx.createScriptProcessor(4096, 1, 1);
+          processor.onaudioprocess = (event) => {
+            if (!ws || ws.readyState !== WebSocket.OPEN) return;
+            const input = event.inputBuffer.getChannelData(0);
+            const pcm16 = downsampleFloat32ToInt16(input, audioCtx.sampleRate, 16000);
+            ws.send(JSON.stringify({
+              realtimeInput: {
+                mediaChunks: [{
+                  mimeType: "audio/pcm;rate=16000",
+                  data: int16ToBase64(pcm16),
+                }],
+              },
+            }));
+          };
+          source.connect(processor);
+          processor.connect(audioCtx.destination);
+
+          // Pede saudação imediata contextualizada ao erro
+          ws.send(JSON.stringify({
+            clientContent: {
+              turns: [{
+                role: "user",
+                parts: [{ text: "Oi, preciso de orientação para bater o ponto agora." }],
+              }],
+              turnComplete: true,
+            },
+          }));
+        };
+
+        ws.onmessage = async (event) => {
+          resetSilenceTimer(autoCloseSeconds);
+          try {
+            const raw = event.data instanceof Blob ? await event.data.text() : String(event.data || "");
+            const msg = JSON.parse(raw);
+            const parts = msg?.serverContent?.modelTurn?.parts || [];
+            for (const part of parts) {
+              if (part?.inlineData?.data && String(part.inlineData.mimeType || "").startsWith("audio/pcm")) {
+                playPcm24k(part.inlineData.data);
+              }
+            }
+          } catch (_) {}
+        };
+
+        ws.onerror = () => {
+          stop("Não foi possível manter a conexão de voz. Siga as instruções na tela.");
+        };
+
+        ws.onclose = () => {
+          if (active) stop("Atendimento de voz encerrado.");
+        };
+      } catch (err) {
+        console.error("punch_live_assistant_failed", err);
+        stop("Microfone indisponível ou permissão negada. Siga as orientações da tela.");
+      }
+    };
+
+    return {
+      start,
+      stop,
+      isActive: () => active,
+    };
+  };
+
+  window.PotiguarPunchLiveAssistant = { create: createPunchLiveAssistant };
+})();
