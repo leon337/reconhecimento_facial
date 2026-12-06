@@ -1,3 +1,4 @@
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -5,6 +6,10 @@ from main import create_app
 
 
 class PunchLiveAssistantPhase2Tests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+
     def _app(self, **overrides):
         config = {
             "TESTING": True,
@@ -14,7 +19,9 @@ class PunchLiveAssistantPhase2Tests(unittest.TestCase):
             "PUNCH_LIVE_DAILY_LIMIT": 5,
         }
         config.update(overrides)
-        return create_app(config)
+        app = create_app(config)
+        app.instance_path = self._tmp.name
+        return app
 
     def test_disabled_by_default_returns_503(self):
         app = create_app({"TESTING": True, "WTF_CSRF_ENABLED": False})
