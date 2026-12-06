@@ -59,7 +59,7 @@ class PunchLiveAssistantPhase2Tests(unittest.TestCase):
         self.assertEqual(resp.status_code, 200)
         data = resp.get_json()
         self.assertEqual(data["token"], "auth_tokens/ephemeral-xyz")
-        self.assertEqual(data["model"], "gemini-3.8-live")
+        self.assertEqual(data["model"], "gemini-4-live")
         self.assertTrue(data["audio_only"])
         self.assertEqual(data["auto_close_seconds"], 30)
         self.assertIn("too_dark", data["system_instruction"])

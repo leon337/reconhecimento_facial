@@ -23,7 +23,7 @@ from app.copilot.live import LiveProvisioningError, provision_live_token
 from app.copilot.routes import _api_key, _no_cache
 from app.punch import bp
 
-PUNCH_LIVE_MODEL = "gemini-3.8-live"
+PUNCH_LIVE_MODEL = "gemini-4-live"
 PUNCH_LIVE_AUTO_CLOSE_SECONDS = 30
 ALLOWED_REQUEST_KEYS = frozenset({
     "error_code",
