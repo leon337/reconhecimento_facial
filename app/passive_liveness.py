@@ -55,6 +55,12 @@ def analyze_passive_face_liveness(frame_files) -> LivenessResult:
     observations: list[dict] = []
     saw_face = False
     saw_multiple_faces = False
+    rejection_counts = {
+        "too_dark": 0,
+        "too_bright": 0,
+        "blurry_frame": 0,
+        "face_too_small": 0,
+    }
 
     try:
         for file_storage in frames:
@@ -78,9 +84,17 @@ def analyze_passive_face_liveness(frame_files) -> LivenessResult:
             sharpness = _sharpness_score(image)
             face_ratio = float(face_area / frame_area)
 
-            if not min_brightness <= brightness <= max_brightness:
+            if brightness < min_brightness:
+                rejection_counts["too_dark"] += 1
                 continue
-            if sharpness < min_sharpness or face_ratio < min_face_ratio:
+            if brightness > max_brightness:
+                rejection_counts["too_bright"] += 1
+                continue
+            if face_ratio < min_face_ratio:
+                rejection_counts["face_too_small"] += 1
+                continue
+            if sharpness < min_sharpness:
+                rejection_counts["blurry_frame"] += 1
                 continue
 
             encodings = face_recognition.face_encodings(
@@ -109,7 +123,11 @@ def analyze_passive_face_liveness(frame_files) -> LivenessResult:
         elif not saw_face:
             reason = "no_face"
         else:
-            reason = "insufficient_quality_frames"
+            dominant_reason, dominant_count = max(
+                rejection_counts.items(),
+                key=lambda item: item[1],
+            )
+            reason = dominant_reason if dominant_count > 0 else "insufficient_quality_frames"
         return LivenessResult(
             False,
             reason,
