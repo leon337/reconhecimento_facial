@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from urllib.request import Request, urlopen
 
 ALLOWED_MODELS = frozenset({
+    "gemini-4-live",
     "gemini-3.8-live",
     "gemini-3.8-live-extended-thinking",
 })
