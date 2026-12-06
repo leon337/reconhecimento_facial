@@ -25,6 +25,8 @@
     id="punch-app"
     data-submit-url="{{ url_for('punch.punch_submit') }}"
     data-challenge-url="{{ url_for('punch.punch_challenge') }}"
+    data-assistant-token-url="{{ url_for('punch.punch_assistant_session_token') }}"
+    data-assistant-enabled="{{ '1' if punch_live_assistant_enabled else '0' }}"
     data-csrf-token="{{ csrf_token() }}"
     data-camera-state="idle"
     class="punch-card"
@@ -52,6 +54,24 @@
         <div id="guide-caption" class="punch-guide-caption" role="status" aria-live="polite">
           Centralize o rosto no guia
         </div>
+        <div
+          id="punch-feedback-overlay"
+          class="punch-feedback-overlay hidden"
+          data-feedback-state="idle"
+          role="alert"
+          aria-live="assertive"
+          aria-atomic="true"
+        >
+          <div class="punch-feedback-card">
+            <div id="feedback-icon" class="punch-feedback-icon" aria-hidden="true">
+              <svg class="punch-feedback-svg punch-feedback-svg-success" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m8.5 12.5 2.4 2.4 4.8-5.2"/></svg>
+              <svg class="punch-feedback-svg punch-feedback-svg-error" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12.5"/><circle cx="12" cy="16.2" r=".9" fill="currentColor" stroke="none"/></svg>
+            </div>
+            <p id="feedback-title" class="punch-feedback-title"></p>
+            <p id="feedback-employee-name" class="punch-feedback-employee"></p>
+            <p id="feedback-meta" class="punch-feedback-meta"></p>
+          </div>
+        </div>
       </div>
 
       <div id="guide-controls" class="punch-guide-controls" aria-label="Controles do guia ao vivo">
@@ -61,6 +81,17 @@
         <button id="toggle-auto-capture" type="button" class="punch-chip" aria-pressed="true">
           <span>Captura automática: ligada</span>
         </button>
+        <button id="help-live-assistant" type="button" class="punch-chip punch-chip-live{% if not punch_live_assistant_enabled %} hidden{% endif %}">
+          <span>Preciso de ajuda (voz)</span>
+        </button>
+      </div>
+
+      <div id="live-assistant-panel" class="punch-live-assistant hidden" role="region" aria-live="polite" aria-label="Assistente de voz ao vivo">
+        <div class="punch-live-assistant-header">
+          <span class="punch-live-assistant-badge">ATENDENTE IA AO VIVO (SOMENTE ÁUDIO)</span>
+          <button id="stop-live-assistant" type="button" class="punch-chip">Encerrar ajuda</button>
+        </div>
+        <p id="live-assistant-status" class="punch-live-assistant-status">Conectando atendente de voz...</p>
       </div>
 
       <div id="challenge-panel" class="punch-challenge hidden" aria-live="polite">
@@ -114,6 +145,7 @@
     <p class="punch-privacy">Sua marcação exige câmera ao vivo e validação de presença.</p>
   </main>
 
+  <script src="{{ url_for('static', filename='punch-live-assistant.js') }}" defer></script>
   <script src="{{ url_for('static', filename='punch.js') }}" defer></script>
 </body>
 </html>
