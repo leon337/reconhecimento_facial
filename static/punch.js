@@ -13,6 +13,10 @@
   const typeSelect = document.getElementById("tipo");
   const cameraShell = document.getElementById("camera-shell");
   const cameraStateText = document.getElementById("camera-state-text");
+  const faceGuide = document.getElementById("face-guide");
+  const guideCaption = document.getElementById("guide-caption");
+  const toggleVoiceButton = document.getElementById("toggle-voice");
+  const toggleAutoCaptureButton = document.getElementById("toggle-auto-capture");
 
   if (
     !app ||
@@ -37,6 +41,167 @@
   let busy = false;
   let elapsedTimer = null;
   let operationStarted = 0;
+
+  // Fase 1 — Guia Local Instantâneo (máquina de estados + voz PT-BR + auto-captura)
+  let voiceEnabled = true;
+  let autoCaptureEnabled = true;
+  let guideTimer = null;
+  let guideBusy = false;
+  let stableSince = 0;
+  let lastSpokenKey = "";
+  let lastSpokenAt = 0;
+  let consecutiveFailures = 0;
+  let cooldownUntil = 0;
+  const analysisCanvas = document.createElement("canvas");
+  analysisCanvas.width = 160;
+  analysisCanvas.height = 120;
+  const analysisCtx = analysisCanvas.getContext("2d", { willReadFrequently: true });
+  const faceDetector =
+    typeof window.FaceDetector === "function"
+      ? new window.FaceDetector({ fastMode: true, maxDetectedFaces: 2 })
+      : null;
+
+  const setGuideState = (state, caption) => {
+    if (faceGuide) faceGuide.dataset.guideState = state;
+    if (guideCaption && caption) guideCaption.textContent = caption;
+  };
+
+  const cancelSpeech = () => {
+    if ("speechSynthesis" in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch (_) {}
+    }
+  };
+
+  const speakGuide = (key, text, { force = false } = {}) => {
+    if (!voiceEnabled || !text || !("speechSynthesis" in window)) return;
+    const now = performance.now();
+    if (!force && key === lastSpokenKey && now - lastSpokenAt < 3500) return;
+    if (!force && now - lastSpokenAt < 1200) return;
+    lastSpokenKey = key;
+    lastSpokenAt = now;
+    try {
+      window.speechSynthesis.cancel();
+      const utterance = new SpeechSynthesisUtterance(text);
+      utterance.lang = "pt-BR";
+      utterance.rate = 1.04;
+      window.speechSynthesis.speak(utterance);
+    } catch (_) {}
+  };
+
+  const syncControlChips = () => {
+    if (toggleVoiceButton) {
+      toggleVoiceButton.setAttribute("aria-pressed", String(voiceEnabled));
+      const label = toggleVoiceButton.querySelector("span");
+      if (label) label.textContent = voiceEnabled ? "Voz guiada: ligada" : "Voz guiada: desligada";
+    }
+    if (toggleAutoCaptureButton) {
+      toggleAutoCaptureButton.setAttribute("aria-pressed", String(autoCaptureEnabled));
+      const label = toggleAutoCaptureButton.querySelector("span");
+      if (label) {
+        label.textContent = autoCaptureEnabled
+          ? "Captura automática: ligada"
+          : "Captura automática: desligada";
+      }
+    }
+  };
+
+  const stopGuideLoop = () => {
+    window.clearInterval(guideTimer);
+    guideTimer = null;
+    stableSince = 0;
+  };
+
+  const analyzeLiveFrame = async () => {
+    if (guideBusy || busy || !stream || !video.videoWidth || !video.videoHeight || !analysisCtx) {
+      return;
+    }
+    if (performance.now() < cooldownUntil) return;
+    guideBusy = true;
+    try {
+      analysisCtx.drawImage(video, 0, 0, analysisCanvas.width, analysisCanvas.height);
+      const { data, width, height } = analysisCtx.getImageData(0, 0, analysisCanvas.width, analysisCanvas.height);
+      let sum = 0;
+      const pixelCount = width * height;
+      for (let i = 0; i < data.length; i += 16) {
+        sum += 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+      }
+      const brightness = sum / (pixelCount / 4);
+
+      if (brightness < 38) {
+        stableSince = 0;
+        setGuideState("aligning", "Ambiente escuro — procure um local mais claro");
+        speakGuide("too_dark", "Está um pouco escuro. Dê um passo para um local mais claro.");
+        return;
+      }
+      if (brightness > 225) {
+        stableSince = 0;
+        setGuideState("aligning", "Luz muito forte — evite contraluz atrás do rosto");
+        speakGuide("too_bright", "A luz está muito forte atrás de você. Vire um pouco para a sombra.");
+        return;
+      }
+
+      if (faceDetector) {
+        const faces = await faceDetector.detect(video);
+        if (!faces.length) {
+          stableSince = 0;
+          setGuideState("aligning", "Olhe de frente e centralize o rosto no guia");
+          speakGuide("no_face", "Olhe de frente para a câmera e centralize o rosto.");
+          return;
+        }
+        if (faces.length > 1) {
+          stableSince = 0;
+          setGuideState("error", "Apenas uma pessoa por vez diante da câmera");
+          speakGuide("multiple_faces", "Uma pessoa por vez diante da câmera, por favor.");
+          return;
+        }
+        const box = faces[0].boundingBox;
+        const faceRatio = (box.width * box.height) / Math.max(1, video.videoWidth * video.videoHeight);
+        const cx = (box.x + box.width / 2) / video.videoWidth;
+        const cy = (box.y + box.height / 2) / video.videoHeight;
+
+        if (faceRatio < 0.055) {
+          stableSince = 0;
+          setGuideState("aligning", "Chegue um pouco mais perto da câmera");
+          speakGuide("move_closer", "Chegue um pouquinho mais perto da câmera.");
+          return;
+        }
+        if (faceRatio > 0.58) {
+          stableSince = 0;
+          setGuideState("aligning", "Afaste um pouco o rosto da câmera");
+          speakGuide("move_back", "Afaste um pouco o rosto da câmera.");
+          return;
+        }
+        if (cx < 0.3 || cx > 0.7 || cy < 0.22 || cy > 0.78) {
+          stableSince = 0;
+          setGuideState("aligning", "Centralize o rosto dentro do guia");
+          speakGuide("center_face", "Centralize o rosto dentro do guia.");
+          return;
+        }
+
+        const now = performance.now();
+        if (!stableSince) stableSince = now;
+        setGuideState("ready", autoCaptureEnabled ? "Ótimo! Segure parado — capturando..." : "Ótimo! Pode tocar em Identificar e registrar ponto");
+        if (autoCaptureEnabled && now - stableSince >= 800) {
+          stableSince = 0;
+          speakGuide("capturing", "Ótimo, segure parado.", { force: true });
+          verifyAndPunch();
+        }
+      } else {
+        setGuideState("ready", "Iluminação boa — centralize o rosto e toque em Identificar");
+      }
+    } catch (_) {
+      // Falha silenciosa na heurística local nunca bloqueia a captura manual
+    } finally {
+      guideBusy = false;
+    }
+  };
+
+  const startGuideLoop = () => {
+    stopGuideLoop();
+    guideTimer = window.setInterval(analyzeLiveFrame, 220);
+  };
 
   const sleep = (milliseconds) =>
     new Promise((resolve) => window.setTimeout(resolve, milliseconds));
@@ -82,6 +247,8 @@
   };
 
   const stopCamera = () => {
+    stopGuideLoop();
+    cancelSpeech();
     if (stream) {
       stream.getTracks().forEach((track) => track.stop());
       stream = null;
@@ -89,6 +256,7 @@
     video.srcObject = null;
     video.classList.add("hidden");
     setCameraState(false);
+    setGuideState("idle", "Centralize o rosto no guia");
   };
 
   const secureCameraAvailable = () =>
@@ -124,7 +292,10 @@
       startCameraButton.classList.add("hidden");
       startVerificationButton.classList.remove("hidden");
       startVerificationButton.disabled = false;
+      setGuideState("aligning", "Centralize o rosto no guia");
       setStatus("Câmera pronta. Uma pessoa por vez diante do equipamento.");
+      speakGuide("camera_ready", "Câmera pronta. Olhe de frente e centralize o rosto no guia.", { force: true });
+      startGuideLoop();
     } catch (error) {
       console.error("secure_camera_failed", error);
       stopCamera();
@@ -202,8 +373,10 @@
     }
 
     setBusy(true);
+    stableSince = 0;
     startTimer();
     challengePanel.classList.remove("hidden");
+    setGuideState("processing", "Segure parado — validando presença...");
     setStatus("Preparando prova de vida...");
 
     try {
@@ -244,24 +417,47 @@
 
       const data = await parseResponse(response);
       if (response.ok) {
+        consecutiveFailures = 0;
+        cooldownUntil = performance.now() + 4500;
         const seconds = Number(data.processing_ms || 0) / 1000;
+        setGuideState("success", data.message);
         setStatus(`${data.message} Processamento: ${seconds.toFixed(1).replace(".", ",")}s.`, "success");
+        speakGuide("punch_ok", data.message, { force: true });
         challengeCountdown.textContent = data.target_met
           ? "Meta de desempenho atingida"
           : "Registro concluído; desempenho acima da meta";
       } else if (data.code === "duplicate_punch" && data.retry_after_seconds) {
+        cooldownUntil = performance.now() + 4000;
+        const voiceMsg = data.guidance?.voice_prompt || `${data.message} Aguarde ${data.retry_after_seconds} segundos.`;
+        setGuideState("error", `${data.message} Aguarde ${data.retry_after_seconds}s.`);
         setStatus(`${data.message} Aguarde ${data.retry_after_seconds}s.`, "error");
+        speakGuide("duplicate_punch", voiceMsg, { force: true });
         challengeCountdown.textContent = "Registro não duplicado";
       } else {
+        consecutiveFailures += 1;
+        cooldownUntil = performance.now() + 3000;
+        const voiceMsg = data.guidance?.voice_prompt || data.message || "Verificação não concluída. Tente novamente.";
+        const escalateLimit = Number(data.guidance?.escalate_live_after || 2);
+        const captionMsg = consecutiveFailures >= escalateLimit
+          ? `${voiceMsg} Se continuar falhando, procure o encarregado.`
+          : voiceMsg;
+        setGuideState("error", captionMsg);
         setStatus(data.message || "Verificação não concluída.", "error");
+        speakGuide(`err_${data.code || "generic"}`, captionMsg, { force: true });
         challengeCountdown.textContent = "Tente novamente";
       }
     } catch (error) {
       console.error("live_punch_failed", error);
+      consecutiveFailures += 1;
+      cooldownUntil = performance.now() + 3000;
       if (error.name === "AbortError") {
+        setGuideState("error", "Demorou mais que o normal. Tente novamente.");
         setStatus("O processamento excedeu 12 segundos. Tente novamente.", "error");
+        speakGuide("timeout", "Demorou mais que o normal. Segure o rosto parado e tente de novo.", { force: true });
       } else {
+        setGuideState("error", "Falha de comunicação. Tente novamente.");
         setStatus("Falha na prova de vida ou comunicação com o servidor.", "error");
+        speakGuide("network_error", "Falha de comunicação com o servidor. Tente novamente.", { force: true });
       }
       challengeCountdown.textContent = "Verificação interrompida";
     } finally {
@@ -270,6 +466,22 @@
       window.setTimeout(() => challengePanel.classList.add("hidden"), 1800);
     }
   };
+
+  if (toggleVoiceButton) {
+    toggleVoiceButton.addEventListener("click", () => {
+      voiceEnabled = !voiceEnabled;
+      if (!voiceEnabled) cancelSpeech();
+      syncControlChips();
+    });
+  }
+  if (toggleAutoCaptureButton) {
+    toggleAutoCaptureButton.addEventListener("click", () => {
+      autoCaptureEnabled = !autoCaptureEnabled;
+      stableSince = 0;
+      syncControlChips();
+    });
+  }
+  syncControlChips();
 
   startCameraButton.addEventListener("click", startCamera);
   startVerificationButton.addEventListener("click", verifyAndPunch);

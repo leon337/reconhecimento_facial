@@ -45,10 +45,22 @@
     <section class="punch-capture" aria-label="Captura e identificação facial">
       <div id="camera-shell" class="punch-camera-shell hidden">
         <video id="video" autoplay playsinline muted class="punch-video hidden" aria-label="Imagem da câmera para reconhecimento facial"></video>
-        <div class="punch-face-guide" aria-hidden="true">
+        <div id="face-guide" class="punch-face-guide" data-guide-state="idle" aria-hidden="true">
           <i></i><i></i><i></i><i></i>
         </div>
         <span class="punch-live-label"><span class="punch-live-dot"></span> Câmera ativa</span>
+        <div id="guide-caption" class="punch-guide-caption" role="status" aria-live="polite">
+          Centralize o rosto no guia
+        </div>
+      </div>
+
+      <div id="guide-controls" class="punch-guide-controls" aria-label="Controles do guia ao vivo">
+        <button id="toggle-voice" type="button" class="punch-chip" aria-pressed="true">
+          <span>Voz guiada: ligada</span>
+        </button>
+        <button id="toggle-auto-capture" type="button" class="punch-chip" aria-pressed="true">
+          <span>Captura automática: ligada</span>
+        </button>
       </div>
 
       <div id="challenge-panel" class="punch-challenge hidden" aria-live="polite">
