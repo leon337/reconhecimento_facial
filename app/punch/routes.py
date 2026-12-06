@@ -3,7 +3,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from flask import current_app, jsonify, render_template, request, send_file
+from flask import current_app, jsonify, make_response, render_template, request, send_file
 
 from app.liveness import consume_challenge, issue_challenge
 from app.models import Company, Ponto, Worksite, db
@@ -170,10 +170,22 @@ def _finish_punch(result, punch_type, started, liveness_payload=None):
 
 @bp.route("/punch", methods=["GET"])
 def punch():
-    return render_template(
-        "punch.html",
-        punch_live_assistant_enabled=is_punch_live_assistant_enabled(),
+    live_enabled = is_punch_live_assistant_enabled()
+    response = make_response(
+        render_template(
+            "punch.html",
+            punch_live_assistant_enabled=live_enabled,
+        )
     )
+    if live_enabled:
+        response.headers["Permissions-Policy"] = "camera=(self), microphone=(self), geolocation=()"
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; script-src 'self'; style-src 'self'; "
+            "connect-src 'self' wss://generativelanguage.googleapis.com; "
+            "img-src 'self' data: blob:; media-src 'self' blob:; "
+            "object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+        )
+    return response
 
 
 @bp.route("/local-ca.crt", methods=["GET"])

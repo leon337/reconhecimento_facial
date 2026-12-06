@@ -88,10 +88,13 @@ class PunchLiveAssistantPhase2Tests(unittest.TestCase):
 
         app_on = self._app()
         with app_on.test_client() as client:
-            html_on = client.get("/punch").get_data(as_text=True)
+            resp_on = client.get("/punch")
+            html_on = resp_on.get_data(as_text=True)
         self.assertIn('data-assistant-enabled="1"', html_on)
         self.assertIn('id="help-live-assistant"', html_on)
         self.assertIn("punch-live-assistant.js", html_on)
+        self.assertIn("microphone=(self)", resp_on.headers.get("Permissions-Policy", ""))
+        self.assertIn("wss://generativelanguage.googleapis.com", resp_on.headers.get("Content-Security-Policy", ""))
 
 
 if __name__ == "__main__":

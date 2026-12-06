@@ -156,7 +156,12 @@
         }
 
         const autoCloseSeconds = Number(data.auto_close_seconds || 30);
-        micStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+        try {
+          micStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+        } catch (micErr) {
+          console.warn("punch_live_mic_fallback", micErr);
+          micStream = null;
+        }
         const AudioContextCtor = window.AudioContext || window.webkitAudioContext;
         audioCtx = new AudioContextCtor();
         if (audioCtx.state === "suspended") await audioCtx.resume();
@@ -173,25 +178,31 @@
               },
             },
           }));
-          setAssistantStatus("Atendente conectada — pode falar sua dúvida.");
+          setAssistantStatus(
+            micStream
+              ? "Atendente conectada — pode falar sua dúvida."
+              : "Atendente conectada (somente áudio de saída — microfone indisponível).",
+          );
 
-          const source = audioCtx.createMediaStreamSource(micStream);
-          processor = audioCtx.createScriptProcessor(4096, 1, 1);
-          processor.onaudioprocess = (event) => {
-            if (!ws || ws.readyState !== WebSocket.OPEN) return;
-            const input = event.inputBuffer.getChannelData(0);
-            const pcm16 = downsampleFloat32ToInt16(input, audioCtx.sampleRate, 16000);
-            ws.send(JSON.stringify({
-              realtimeInput: {
-                mediaChunks: [{
-                  mimeType: "audio/pcm;rate=16000",
-                  data: int16ToBase64(pcm16),
-                }],
-              },
-            }));
-          };
-          source.connect(processor);
-          processor.connect(audioCtx.destination);
+          if (micStream) {
+            const source = audioCtx.createMediaStreamSource(micStream);
+            processor = audioCtx.createScriptProcessor(4096, 1, 1);
+            processor.onaudioprocess = (event) => {
+              if (!ws || ws.readyState !== WebSocket.OPEN) return;
+              const input = event.inputBuffer.getChannelData(0);
+              const pcm16 = downsampleFloat32ToInt16(input, audioCtx.sampleRate, 16000);
+              ws.send(JSON.stringify({
+                realtimeInput: {
+                  mediaChunks: [{
+                    mimeType: "audio/pcm;rate=16000",
+                    data: int16ToBase64(pcm16),
+                  }],
+                },
+              }));
+            };
+            source.connect(processor);
+            processor.connect(audioCtx.destination);
+          }
 
           // Pede saudação imediata contextualizada ao erro
           ws.send(JSON.stringify({
